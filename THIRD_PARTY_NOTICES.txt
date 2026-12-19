@@ -1,0 +1,14 @@
+﻿THIRD-PARTY NOTICES
+SourceDrop includes or uses the following open-source software. Each keeps its own license.
+
+- yt-dlp          https://github.com/yt-dlp/yt-dlp                (The Unlicense)
+- FFmpeg binary   via imageio-ffmpeg, https://ffmpeg.org           (GPL/LGPL; source at ffmpeg.org)
+- imageio-ffmpeg  https://github.com/imageio/imageio-ffmpeg        (BSD-2-Clause)
+- CustomTkinter   https://github.com/TomSchimansky/CustomTkinter   (MIT)
+- Pillow          https://github.com/python-pillow/Pillow          (MIT-CMU / HPND)
+- Python / Tk     https://www.python.org                           (PSF License)
+- Platform icons  Simple Icons https://simpleicons.org             (CC0 for the icon files)
+  The logos are trademarks of YouTube, Vimeo, Twitch, TikTok, SoundCloud and Meta.
+  SourceDrop is not affiliated with or endorsed by them.
+
+FFmpeg: the bundled binary is the gyan.dev 'essentials' build (GPL). FFmpeg source and build info: https://ffmpeg.org/download.html and https://www.gyan.dev/ffmpeg/builds/. FFmpeg runs as a separate program; SourceDrop only invokes it.

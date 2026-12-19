@@ -1,0 +1,19 @@
+﻿name: Bug report
+description: A link or feature does not work
+body:
+  - type: input
+    id: version
+    attributes: {label: SourceDrop version, description: "Shown bottom-left in the app", placeholder: "2.0.4"}
+    validations: {required: true}
+  - type: input
+    id: site
+    attributes: {label: Site / platform, placeholder: "e.g. YouTube"}
+  - type: textarea
+    id: error
+    attributes: {label: Error text, description: "Use the 'Copy details' button in the error dialog"}
+    validations: {required: true}
+  - type: textarea
+    id: steps
+    attributes: {label: What did you do?, description: "Output format, quality, anything unusual"}
+  - type: markdown
+    attributes: {value: "Please don't post private or login-only links. First check you have the latest release: sites change often."}

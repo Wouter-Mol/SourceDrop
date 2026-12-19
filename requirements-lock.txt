@@ -1,0 +1,4 @@
+﻿yt-dlp[default]==2026.12.12
+imageio-ffmpeg==0.8.2
+customtkinter==6.0.0
+pillow==13.0.0
