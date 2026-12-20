@@ -7,7 +7,7 @@ if ($LASTEXITCODE -ne 0) { throw 'pip install failed' }
 .\.venv\Scripts\python.exe -m PyInstaller --noconfirm --onefile --windowed --icon icon.ico `
   --version-file version_info.txt --add-data "icon.ico;." --add-data "logo.png;." `
   --add-data "assets/platforms/*.png;assets/platforms" `
-  --collect-all yt_dlp --collect-all imageio_ffmpeg --collect-all customtkinter --name SourceDrop app.py
+  --collect-all yt_dlp --collect-all imageio_ffmpeg --collect-all customtkinter --collect-all tkinterdnd2 --name SourceDrop app.py
 $out = "release\SourceDrop-v$version"
 New-Item -ItemType Directory -Force $out | Out-Null
 Copy-Item dist\SourceDrop.exe, LICENSE.txt, THIRD_PARTY_NOTICES.txt $out -Force

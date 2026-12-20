@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 import webbrowser
@@ -22,8 +23,52 @@ import customtkinter as ctk
 from PIL import Image, ImageDraw, ImageFont
 import yt_dlp
 import imageio_ffmpeg
+try:
+    from tkinterdnd2 import TkinterDnD, DND_TEXT
+except Exception:
+    TkinterDnD = DND_TEXT = None
+import hashlib
+import re
 
-APP_VERSION = '2.0.4'
+YTDLP_DIR = Path(os.environ.get('APPDATA', Path.home())) / 'SourceDrop' / 'yt-dlp'
+
+
+def _wheel_version(path):
+    return tuple(int(n) for n in re.findall(r'\d+', path.name.split('-')[1]))
+
+
+def _load_downloaded_ytdlp():
+    """Prefer a newer yt-dlp wheel saved by the in-app updater over the bundled copy."""
+    global yt_dlp
+    try:
+        wheels = sorted(YTDLP_DIR.glob('yt_dlp-*.whl'), key=_wheel_version)
+        if not wheels or _wheel_version(wheels[-1]) <= tuple(int(n) for n in re.findall(r'\d+', yt_dlp.version.__version__)):
+            return
+        sys.path.insert(0, str(wheels[-1]))
+        try:
+            for name in [m for m in sys.modules if m == 'yt_dlp' or m.startswith('yt_dlp.')]:
+                del sys.modules[name]
+            import yt_dlp as newer
+            yt_dlp = newer
+        except Exception:
+            sys.path.remove(str(wheels[-1]))
+            for name in [m for m in sys.modules if m == 'yt_dlp' or m.startswith('yt_dlp.')]:
+                del sys.modules[name]
+            import yt_dlp as original
+            yt_dlp = original
+    except Exception:
+        pass
+
+
+_load_downloaded_ytdlp()
+
+try:  # FFmpeg is bundled and passed via ffmpeg_location, but yt-dlp only looks for it on PATH when checking partial downloads
+    from yt_dlp.downloader.external import FFmpegFD
+    FFmpegFD.available = classmethod(lambda cls, path=None: True)
+except Exception:
+    pass
+
+APP_VERSION = '2.1.0'
 GITHUB_REPO = 'Wouter-Mol/SourceDrop'
 RELEASES_URL = f'https://github.com/{GITHUB_REPO}/releases'
 
@@ -42,7 +87,65 @@ VIDEO_FORMATS = {'MKV · Source quality (keep original codecs)': 'Video · sourc
 AUDIO_FORMATS = {'Original audio (no conversion)': 'Audio · original',
                  'MP3 · 320 kbps': 'Audio · MP3', 'WAV · Uncompressed': 'Audio · WAV',
                  'FLAC · Lossless': 'Audio · FLAC', 'M4A · AAC': 'Audio · M4A'}
-PLATFORMS = ['youtube', 'vimeo', 'twitch', 'tiktok', 'soundcloud', 'facebook']
+PLATFORMS = ['youtube', 'vimeo', 'twitch', 'tiktok', 'soundcloud', 'bandcamp', 'mixcloud', 'facebook',
+             'instagram', 'x', 'reddit', 'dailymotion', 'rumble', 'kick']
+TEMPLATES = {'Title [id]': '%(title).160s [%(id)s]', 'Artist - Title': '%(artist,uploader|Unknown)s - %(title).140s',
+             'Title only': '%(title).160s'}
+SPONSOR_CATEGORIES = ['sponsor', 'selfpromo', 'interaction', 'intro', 'outro']
+DEFAULTS = dict(open_after=True, watch_clipboard=False, embed_meta=True, subtitles=False, sponsorblock=False,
+                auto_update=True, template='Title [id]', mp3_bitrate='320', normalize=False, cookies='Off',
+                proxy='', limit='', notify=True, language='English', last_mode='Video', last_format='', width=0, height=0)
+NL = {
+    'Downloader': 'Downloaden', 'Batch Queue': 'Wachtrij', 'Downloads & Library': 'Downloads & bibliotheek', 'Settings': 'Instellingen',
+    'Media Converter': 'Mediaconverter', 'Save it your way.': 'Sla het op zoals jij wilt.',
+    'Video or audio. Original quality, straight to your PC.': 'Video of audio. Originele kwaliteit, direct naar je pc.',
+    'Original Quality  •  No Re-encoding': 'Originele kwaliteit  •  Geen hercodering',
+    'MEDIA LINK': 'MEDIALINK', 'and 1000+ more': 'en 1000+ meer', 'Analyze Link': 'Link analyseren',
+    'https://  —  paste a media link': 'https://  —  plak een medialink', 'Verified Source': 'Bron geverifieerd',
+    'Analyze a link to see its quality': 'Analyseer een link om de kwaliteit te zien',
+    'Video': 'Video', 'Audio Only': 'Alleen audio', 'OUTPUT FORMAT': 'UITVOERFORMAAT', 'VIDEO QUALITY': 'VIDEOKWALITEIT',
+    'SAVE TO': 'OPSLAAN IN', 'Browse…': 'Bladeren…', 'Open Folder': 'Map openen', 'Download & Convert': 'Downloaden & converteren',
+    'Add to queue': 'Aan wachtrij toevoegen', 'Open folder on completion': 'Map openen na afloop',
+    'TRIM (OPTIONAL)': 'INKORTEN (OPTIONEEL)', 'Start (0:00)': 'Start (0:00)', 'End (1:30)': 'Einde (1:30)',
+    'Resolution': 'Resolutie', 'Frame Rate': 'Framerate', 'Format': 'Formaat', 'Est. Size': 'Gesch. grootte',
+    'Status: Paste a link, then analyze it.': 'Status: Plak een link en analyseer hem.',
+    'Ready  •  Lossless conversion active': 'Klaar  •  Verliesvrije conversie actief',
+    'Ready  •  Re-encoding enabled': 'Klaar  •  Hercoderen ingeschakeld',
+    'Audio uses the best available source audio. WAV / FLAC do not restore lost quality.': 'Audio gebruikt de best beschikbare bronaudio. WAV / FLAC herstellen geen verloren kwaliteit.',
+    'MP4 re-encodes to H.264 for broad compatibility. Conversion takes longer and can lose some quality.': 'MP4 codeert opnieuw naar H.264 voor brede compatibiliteit. Conversie duurt langer en kan wat kwaliteit kosten.',
+    'Source mode preserves original codecs without re-encoding (Lossless).': 'Bronmodus behoudt de originele codecs zonder hercoderen (verliesvrij).',
+    'Pause': 'Pauze', 'Resume': 'Hervatten', 'Cancel': 'Annuleren', 'Paste': 'Plakken',
+    'Collect several links, then download them one after another.': 'Verzamel meerdere links en download ze na elkaar.',
+    'Start queue': 'Wachtrij starten', 'Clear queue': 'Wachtrij legen', 'Remove': 'Verwijderen',
+    'Everything you have saved with SourceDrop.': 'Alles wat je met SourceDrop hebt opgeslagen.',
+    'Clear history': 'Geschiedenis wissen', 'Show in folder': 'In map tonen', 'Open': 'Openen', 'Download again': 'Opnieuw',
+    'Search downloads…': 'Zoek in downloads…', 'No downloads yet.': 'Nog geen downloads.',
+    'Preferences are stored on this PC only.': 'Voorkeuren worden alleen op deze pc bewaard.',
+    'DEFAULT SAVE FOLDER': 'STANDAARD OPSLAGMAP', 'Open folder when a download completes': 'Map openen als een download klaar is',
+    'DOWNLOAD OPTIONS': 'DOWNLOADOPTIES', 'FILE NAME': 'BESTANDSNAAM', 'UPDATES': 'UPDATES', 'ABOUT': 'OVER',
+    'Check for updates': 'Controleren op updates', 'Open releases page': 'Releasepagina openen', 'Update yt-dlp': 'yt-dlp bijwerken',
+    'Embed cover art, tags and chapters in the file': 'Albumhoes, tags en hoofdstukken in het bestand opnemen',
+    'Download and embed English subtitles (video, when available)': 'Engelse ondertitels downloaden en insluiten (video, indien beschikbaar)',
+    'Skip sponsor and self-promo segments on YouTube (SponsorBlock)': 'Sponsor- en reclamefragmenten op YouTube overslaan (SponsorBlock)',
+    'Auto-fill the link box when I copy a link': 'Linkvak automatisch invullen als ik een link kopieer',
+    'Show a notification when downloads finish': 'Melding tonen als downloads klaar zijn',
+    'Update yt-dlp automatically on start (keeps sites working)': 'yt-dlp automatisch bijwerken bij het starten (houdt sites werkend)',
+    'AUDIO & NETWORK': 'AUDIO & NETWERK', 'MP3 BITRATE (KBPS)': 'MP3-BITRATE (KBPS)',
+    'Normalize loudness (audio conversions)': 'Volume normaliseren (audioconversies)',
+    'COOKIES FROM BROWSER (OPT-IN)': 'COOKIES UIT BROWSER (OPTIONEEL)',
+    'Lets SourceDrop use your browser login for sites that need one. Cookies are only read locally.': 'Laat SourceDrop je browserlogin gebruiken voor sites die dat vereisen. Cookies worden alleen lokaal gelezen.',
+    'PROXY': 'PROXY', 'SPEED LIMIT (MB/S)': 'SNELHEIDSLIMIET (MB/S)', 'LANGUAGE (RESTART TO APPLY)': 'TAAL (HERSTART OM TOE TE PASSEN)',
+}
+CURRENT_LANG = 'English'
+
+
+def tr(text):
+    return NL.get(text, text) if CURRENT_LANG == 'Nederlands' else text
+
+
+BROWSERS = ['Off', 'Chrome', 'Edge', 'Firefox', 'Brave']
+BITRATES = ['128', '192', '256', '320']
+LANGUAGES = ['English', 'Nederlands']
 RED = '#ef4b4b'
 
 
@@ -57,14 +160,24 @@ def explain_error(raw):
                 'Try again in a moment. If it keeps failing, the site may have changed and need a newer SourceDrop.')
     if 'sign in' in low or 'log in' in low or 'login' in low or 'private' in low or 'members' in low:
         return ('Login Required', 'This video needs an account or is private.',
-                'SourceDrop does not use your logins or cookies.')
+                'Sites like Instagram and X often need this. In Settings you can opt in to using your browser cookies.')
+    if '429' in low or 'too many requests' in low or 'rate' in low and 'limit' in low:
+        return ('Too Many Requests', 'The site is temporarily limiting requests from your connection.',
+                'Wait a few minutes and try again, or set a speed limit in Settings.')
+    if 'cookie' in low and ('could not' in low or 'failed' in low or 'decrypt' in low or 'copy' in low):
+        return ('Browser Cookies Unavailable', 'SourceDrop could not read cookies from the selected browser.',
+                'Close that browser completely and try again, or set cookies to Off in Settings.')
+    if 'unable to extract' in low or 'failed to parse' in low or 'unexpected' in low and 'response' in low:
+        return ('Site Changed', 'The site changed and this version of yt-dlp cannot read it yet.',
+                'Use Settings → Update yt-dlp. If it still fails, the fix has to come from yt-dlp itself.')
     if '404' in low or 'not available' in low or 'unavailable' in low or 'removed' in low:
         return ('Video Unavailable', 'This video is not available.',
                 'It may be private, deleted or blocked in your region.')
+    if 'audiomack' in low and 'parse json' in low:
+        return ('Site Not Supported Yet', 'Audiomack changed its site and yt-dlp cannot read it right now.',
+                'This needs a fix in yt-dlp itself. SourceDrop updates yt-dlp automatically once one is released.')
     if 'unsupported url' in low:
         return ('Unsupported Link', 'SourceDrop cannot read this link.', 'Use a link that points to a single video or audio page.')
-    if 'playlist' in low:
-        return ('Playlist Link', 'Please use a link to one video, rather than a playlist.', None)
     if any(k in low for k in ('getaddrinfo', 'timed out', 'connection', 'network', 'resolve')):
         return ('No Connection', 'SourceDrop could not reach the site.', 'Check your internet connection and try again.')
     if 'drm' in low:
@@ -166,7 +279,7 @@ def resolution_label(best):
     h = int(best['height'])
     name = {2160: '4K UHD', 1440: '2K QHD', 1080: 'Full HD', 720: 'HD'}.get(h, f'{h}p')
     w = best.get('width')
-    return f"{name} ({int(w)} × {h})" if w else f'{name} ({h}p)'
+    return f"{name} ({int(w)}×{h})" if w else f'{name} ({h}p)'
 
 
 def codec_name(codec, video=True):
@@ -210,25 +323,139 @@ def clock(seconds):
     return f'{h}:{m:02d}:{s:02d}' if h else f'{m}:{s:02d}'
 
 
-def download_options(kind, quality, folder, ffmpeg):
-    opts = {'noplaylist': True, 'ffmpeg_location': ffmpeg,
-            'outtmpl': str(Path(folder) / '%(title).160s [%(id)s].%(ext)s'),
+def parse_time(text):
+    """'1:23', '90' or '1:02:03' -> seconds. Empty -> None. Raises ValueError."""
+    text = (text or '').strip()
+    if not text:
+        return None
+    secs = 0.0
+    for part in text.split(':'):
+        secs = secs * 60 + float(part)
+    if secs < 0:
+        raise ValueError(text)
+    return secs
+
+
+def parse_limit(text):
+    text = (text or '').strip()
+    return int(float(text) * 1024 * 1024) if text else None
+
+
+def extract_urls(text):
+    seen = []
+    for url in re.findall(r'https?://[^\s<>"\']+', text or ''):
+        if url not in seen:
+            seen.append(url)
+    return seen
+
+
+def notify(title, message):
+    """Windows balloon notification; text goes through the environment, never into the command line."""
+    script = ("Add-Type -AssemblyName System.Windows.Forms,System.Drawing;"
+              "$n=New-Object System.Windows.Forms.NotifyIcon;$n.Icon=[System.Drawing.SystemIcons]::Information;"
+              "$n.Visible=$true;$n.ShowBalloonTip(6000,$env:SD_TITLE,$env:SD_MSG,[System.Windows.Forms.ToolTipIcon]::None);"
+              "Start-Sleep 7;$n.Dispose()")
+    try:
+        subprocess.Popen(['powershell', '-NoProfile', '-WindowStyle', 'Hidden', '-Command', script],
+                         env={**os.environ, 'SD_TITLE': title[:60], 'SD_MSG': message[:200]},
+                         creationflags=0x08000000)
+    except OSError:
+        pass
+
+
+CHAPTERS_PP = {'key': 'ModifyChapters', 'remove_chapters_patterns': [], 'remove_sponsor_segments': SPONSOR_CATEGORIES,
+               'remove_ranges': [], 'sponsorblock_chapter_title': '[SponsorBlock]: %(category_names)l',
+               'force_keyframes': False}
+
+
+def download_options(kind, quality, folder, ffmpeg, prefs=None, url='', playlist=False, trim=None):
+    prefs = {**DEFAULTS, **(prefs or {})}
+    name = TEMPLATES.get(prefs['template'], TEMPLATES['Title [id]'])
+    if playlist:
+        name = '%(playlist_title,album|Playlist).80s/%(playlist_index|)02d - ' + name
+    opts = {'noplaylist': not playlist, 'ffmpeg_location': ffmpeg,
+            'outtmpl': str(Path(folder) / (name + '.%(ext)s')),
             'windowsfilenames': True, 'socket_timeout': 30, 'retries': 3,
-            'overwrites': False}
-    if kind.startswith('Video'):
+            'overwrites': False, 'ignoreerrors': 'only_download' if playlist else False}
+    post = []
+    video = kind.startswith('Video')
+    if video:
         cap = '' if quality.startswith('Best') else f'[height<={int(quality[:-1])}]'
         opts['format'] = f'bv*{cap}+ba/b{cap}'
         opts['merge_output_format'] = 'mkv' if 'source' in kind else 'mp4'
         if 'MP4' in kind:
             # Re-encode for broad Windows compatibility, even for VP9/AV1 sources.
-            opts['postprocessors'] = [{'key': 'FFmpegVideoConvertor', 'preferedformat': 'mp4'}]
+            post.append({'key': 'FFmpegVideoConvertor', 'preferedformat': 'mp4'})
             opts['postprocessor_args'] = {'VideoConvertor+ffmpeg_o': ['-c:v', 'libx264', '-crf', '18', '-preset', 'medium', '-c:a', 'aac', '-b:a', '192k']}
     else:
         opts['format'] = 'bestaudio/best'
         if 'original' not in kind:
             codec = {'Audio · MP3': 'mp3', 'Audio · WAV': 'wav', 'Audio · FLAC': 'flac', 'Audio · M4A': 'm4a'}[kind]
-            opts['postprocessors'] = [{'key': 'FFmpegExtractAudio', 'preferredcodec': codec, 'preferredquality': '320' if codec == 'mp3' else '0'}]
+            post.append({'key': 'FFmpegExtractAudio', 'preferredcodec': codec,
+                         'preferredquality': str(prefs['mp3_bitrate']) if codec == 'mp3' else '0'})
+            if prefs['normalize']:
+                opts['postprocessor_args'] = {'ExtractAudio+ffmpeg_o': ['-af', 'loudnorm=I=-16:TP=-1.5:LRA=11']}
+    if prefs['cookies'] in ('Chrome', 'Edge', 'Firefox', 'Brave'):
+        opts['cookiesfrombrowser'] = (prefs['cookies'].lower(),)
+    if str(prefs['proxy']).strip():
+        opts['proxy'] = str(prefs['proxy']).strip()
+    try:
+        limit = parse_limit(str(prefs['limit']))
+    except ValueError:
+        limit = None
+    if limit:
+        opts['ratelimit'] = limit
+    if trim and not playlist and (trim[0] is not None or trim[1] is not None):
+        opts['download_ranges'] = yt_dlp.utils.download_range_func(None, [(trim[0] or 0, trim[1] if trim[1] is not None else float('inf'))])
+        opts['force_keyframes_at_cuts'] = True
+    host = (urlparse(url).hostname or '').lower()
+    skip = prefs['sponsorblock'] and video and ('youtube.com' in host or 'youtu.be' in host)
+    if skip:
+        post.insert(0, {'key': 'SponsorBlock', 'categories': SPONSOR_CATEGORIES, 'when': 'after_filter'})
+    if prefs['subtitles'] and video:
+        opts.update(writesubtitles=True, subtitleslangs=['en.*'])
+    if prefs['embed_meta']:
+        thumb = 'WAV' not in kind and 'original' not in kind
+        if thumb:
+            opts['writethumbnail'] = True
+            post.append({'key': 'FFmpegThumbnailsConvertor', 'format': 'jpg', 'when': 'before_dl'})
+        post.append({'key': 'FFmpegMetadata', 'add_chapters': True, 'add_metadata': True})
+        if skip:
+            post.append(CHAPTERS_PP)
+        if prefs['subtitles'] and video:
+            post.append({'key': 'FFmpegEmbedSubtitle'})
+        if thumb:
+            post.append({'key': 'EmbedThumbnail', 'already_have_thumbnail': False})
+    elif skip:
+        post.append(CHAPTERS_PP)
+    if post:
+        opts['postprocessors'] = post
     return opts
+
+
+def update_ytdlp():
+    """Download the newest yt-dlp wheel from PyPI (sha256-verified). Returns (status, version)."""
+    req = urllib.request.Request('https://pypi.org/pypi/yt-dlp/json', headers={'User-Agent': 'SourceDrop'})
+    data = json.loads(urllib.request.urlopen(req, timeout=20).read())
+    latest = data['info']['version']
+    if tuple(int(n) for n in re.findall(r'\d+', latest)) <= tuple(int(n) for n in re.findall(r'\d+', yt_dlp.version.__version__)):
+        return 'current', latest
+    wheel = next(f for f in data['urls'] if f['packagetype'] == 'bdist_wheel' and f['filename'].endswith('py3-none-any.whl'))
+    blob = urllib.request.urlopen(urllib.request.Request(wheel['url'], headers={'User-Agent': 'SourceDrop'}), timeout=90).read()
+    if hashlib.sha256(blob).hexdigest() != wheel['digests']['sha256']:
+        raise ValueError('The downloaded yt-dlp update failed its integrity check.')
+    YTDLP_DIR.mkdir(parents=True, exist_ok=True)
+    target = YTDLP_DIR / wheel['filename'].replace('yt_dlp', 'yt_dlp', 1)
+    tmp = target.with_suffix('.part')
+    tmp.write_bytes(blob)
+    tmp.replace(target)
+    for old in YTDLP_DIR.glob('yt_dlp-*.whl'):
+        if old != target:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+    return 'updated', latest
 
 
 def version_tuple(text):
@@ -355,12 +582,43 @@ def button(parent, text, command, accent=False, width=0, height=40, **kw):
                          text_color=TEXT, font=(FONT, 13), **kw)
 
 
+def add_placeholder(entry, var, text, size=14):
+    """CTkEntry ignores placeholder_text when a textvariable is used, so draw our own."""
+    label = ctk.CTkLabel(entry.master, text=text, font=(FONT, size), text_color='#5d6d84', fg_color=FIELD, height=20)
+    def sync(*_):
+        if var.get():
+            label.place_forget()
+        else:
+            label.place(in_=entry, x=12, rely=0.5, anchor='w')
+            label.lift()
+    label.bind('<Button-1>', lambda e: entry.focus_set())
+    var.trace_add('write', sync)
+    entry.after(50, sync)
+
+
+class SmoothScrollFrame(ctk.CTkScrollableFrame):
+    """Scrollable frame that also reacts to the small wheel steps of laptop touchpads."""
+    _wheel_rest = 0.0
+
+    def _mouse_wheel_all(self, event):
+        if not self._check_if_valid_scroll(event.widget) or sys.platform != 'win32':
+            return super()._mouse_wheel_all(event)
+        if self._parent_canvas.yview() == (0.0, 1.0):
+            return None
+        self._wheel_rest += -event.delta / 6
+        steps = int(self._wheel_rest)
+        if steps:
+            self._wheel_rest -= steps
+            self._parent_canvas.yview('scroll', steps, 'units')
+        return None
+
+
 class Chip(ctk.CTkFrame):
     def __init__(self, parent, label):
         super().__init__(parent, fg_color=FIELD, border_color=BORDER, border_width=1, corner_radius=8)
-        ctk.CTkLabel(self, text=label + ': ', font=(FONT, 12), text_color=MUTED).pack(side='left', padx=(10, 3), pady=4)
+        ctk.CTkLabel(self, text=tr(label) + ': ', font=(FONT, 12), text_color=MUTED).pack(side='left', padx=(8, 2), pady=4)
         self.value = ctk.CTkLabel(self, text='—', font=(FONT, 12), text_color=TEXT)
-        self.value.pack(side='left', padx=(0, 10), pady=4)
+        self.value.pack(side='left', padx=(0, 8), pady=4)
 
     def set(self, text):
         self.value.configure(text=text)
@@ -399,19 +657,32 @@ class NavItem(ctk.CTkFrame):
             self.badge.pack_forget()
 
 
+if TkinterDnD:
+    class AppWindow(ctk.CTk, TkinterDnD.DnDWrapper):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.TkdndVersion = TkinterDnD._require(self)
+else:
+    AppWindow = ctk.CTk
+
+
 # ---------------------------------------------------------------- app
 class App:
     def __init__(self, root):
         self.root = root
         root.title(f'SourceDrop — Media Converter v{APP_VERSION.rsplit(".", 1)[0]}')
         scale = root._get_window_scaling()
-        root.geometry(f'1120x{min(900, int(root.winfo_screenheight() / scale) - 40)}')
-        root.minsize(1000, 640)
+        global CURRENT_LANG
+        saved = load_json('settings.json', {})
+        CURRENT_LANG = saved.get('language') if saved.get('language') in LANGUAGES else 'English'
+        w, h = saved.get('width') or 1120, saved.get('height') or 900
+        root.geometry(f'{max(1060, int(w))}x{max(680, min(int(h), int(root.winfo_screenheight() / scale) - 40))}')
+        root.minsize(1060, 680)
         root.configure(fg_color=BG)
         icon = resource('icon.ico')
         if icon.exists():
             root.after(300, lambda: root.iconbitmap(str(icon)))
-        self.settings = load_json('settings.json', {})
+        self.settings = {**DEFAULTS, **load_json('settings.json', {})}
         self.library = load_json('library.json', [])
         self.jobs = []
         self.events = queue.Queue()
@@ -424,9 +695,19 @@ class App:
         self.mode = 'Video'
         self.format_label = tk.StringVar()
         self.quality = tk.StringVar(value='Best available (source)')
-        self.open_after = tk.BooleanVar(value=self.settings.get('open_after', True))
+        self.open_after = tk.BooleanVar(value=self.settings['open_after'])
+        self.pref_vars = {k: tk.BooleanVar(value=self.settings[k]) for k in ('watch_clipboard', 'embed_meta', 'subtitles', 'sponsorblock', 'auto_update', 'normalize', 'notify')}
+        self.str_vars = {k: tk.StringVar(value=str(self.settings[k])) for k in ('mp3_bitrate', 'cookies', 'proxy', 'limit', 'language')}
+        self.trim_start, self.trim_end = tk.StringVar(), tk.StringVar()
+        self.search = tk.StringVar()
+        self.cancel, self.paused = threading.Event(), threading.Event()
+        self.downloading = False
+        self.queue_widgets = {}
+        self.current_page = 'Downloader'
+        self.template = tk.StringVar(value=self.settings['template'] if self.settings['template'] in TEMPLATES else 'Title [id]')
+        self.last_clip = ''
         self.add_to_queue = tk.BooleanVar(value=False)
-        self.status = tk.StringVar(value='Status: Paste a link, then analyze it.')
+        self.status = tk.StringVar(value=tr('Status: Paste a link, then analyze it.'))
         self.footer_info = tk.StringVar()
         self.build_sidebar()
         self.content = ctk.CTkFrame(root, fg_color='transparent', corner_radius=0)
@@ -434,11 +715,25 @@ class App:
         self.pages = {'Downloader': self.build_downloader(), 'Batch Queue': self.build_queue(),
                       'Downloads & Library': self.build_library(), 'Settings': self.build_settings()}
         self.show('Downloader')
-        self.set_mode('Video')
+        self.set_mode(self.settings['last_mode'] if self.settings['last_mode'] in ('Video', 'Audio Only') else 'Video')
+        if self.settings['last_format'] in self.format_box.cget('values'):
+            self.format_label.set(self.settings['last_format'])
+            self.format_changed()
         self.url.trace_add('write', self.source_changed)
+        self.search.trace_add('write', lambda *_: self.refresh_library())
+        root.protocol('WM_DELETE_WINDOW', self.on_close)
+        if TkinterDnD:
+            try:
+                root.drop_target_register(DND_TEXT)
+                root.dnd_bind('<<Drop>>', lambda e: self.handle_text(e.data))
+            except Exception:
+                pass
         self.folder.trace_add('write', lambda *_: self.refresh_storage())
         self.refresh_storage()
         root.after(100, self.poll)
+        root.after(1000, self.watch_clipboard)
+        if self.settings['auto_update']:
+            root.after(4000, lambda: self.update_ytdlp_now(silent=True))
 
     # ------------------------------------------------------------ layout
     def build_sidebar(self):
@@ -456,14 +751,14 @@ class App:
         row.pack(anchor='w')
         ctk.CTkLabel(row, text='Source', font=(FONT, 22, 'bold'), text_color=TEXT).pack(side='left')
         ctk.CTkLabel(row, text='Drop', font=(FONT, 22, 'bold'), text_color=ACCENT).pack(side='left')
-        ctk.CTkLabel(names, text='Media Converter', font=(FONT, 13), text_color=MUTED).pack(anchor='w')
+        ctk.CTkLabel(names, text=tr('Media Converter'), font=(FONT, 13), text_color=MUTED).pack(anchor='w')
         ctk.CTkFrame(side, height=1, fg_color=BORDER, corner_radius=0).pack(fill='x')
         nav = ctk.CTkFrame(side, fg_color='transparent')
         nav.pack(fill='x', padx=16, pady=(20, 0))
         self.nav = {}
         for glyph, name in ((G['download'], 'Downloader'), (G['queue'], 'Batch Queue'),
                             (G['library'], 'Downloads & Library'), (G['settings'], 'Settings')):
-            item = NavItem(nav, glyph, name, lambda n=name: self.show(n))
+            item = NavItem(nav, glyph, tr(name), lambda n=name: self.show(n))
             item.pack(fill='x', pady=3)
             self.nav[name] = item
         bottom = ctk.CTkFrame(side, fg_color='transparent')
@@ -483,7 +778,7 @@ class App:
 
     def heading(self, parent, title, sub, badge=None):
         row = ctk.CTkFrame(parent, fg_color='transparent')
-        row.pack(fill='x', padx=36, pady=(12, 6))
+        row.pack(fill='x', padx=36, pady=(8, 4))
         text = ctk.CTkFrame(row, fg_color='transparent')
         text.pack(side='left')
         ctk.CTkLabel(text, text=title, font=(FONT, 28, 'bold'), text_color=TEXT, anchor='w').pack(anchor='w')
@@ -498,20 +793,24 @@ class App:
         # pinned action area
         foot = ctk.CTkFrame(page, fg_color='transparent')
         foot.pack(side='bottom', fill='x', padx=36, pady=(2, 8))
-        self.download_button = ctk.CTkButton(foot, text=f'{G["download"]}   Download & Convert', command=self.download, height=46,
+        bar = ctk.CTkFrame(foot, fg_color='transparent')
+        bar.pack(fill='x')
+        self.download_button = ctk.CTkButton(bar, text=f'{G["download"]}   ' + tr('Download & Convert'), command=self.download, height=46,
                                              corner_radius=12, fg_color=ACCENT, hover_color=ACCENT_HOVER,
                                              text_color='#06241a', font=(FONT, 17, 'bold'))
-        self.download_button.pack(fill='x')
+        self.download_button.pack(side='left', fill='x', expand=True)
+        self.cancel_button = button(bar, tr('Cancel'), self.cancel_download, width=100, height=46)
+        self.pause_button = button(bar, tr('Pause'), self.toggle_pause, width=100, height=46)
         self.progress = ctk.CTkProgressBar(foot, height=4, corner_radius=2, fg_color=FIELD, progress_color=ACCENT)
         self.progress.set(0)
         self.progress.pack(fill='x', pady=(8, 4))
         line = ctk.CTkFrame(foot, fg_color='transparent')
         line.pack(fill='x')
         ctk.CTkLabel(line, textvariable=self.status, font=(FONT, 13), text_color=MUTED, anchor='w').pack(side='left')
-        ctk.CTkCheckBox(line, text='Add to queue', variable=self.add_to_queue, font=(FONT, 13), text_color=TEXT,
+        ctk.CTkCheckBox(line, text=tr('Add to queue'), variable=self.add_to_queue, font=(FONT, 13), text_color=TEXT,
                         fg_color=ACCENT, hover_color=ACCENT_HOVER, border_color=BORDER, checkmark_color='#06241a',
                         checkbox_width=20, checkbox_height=20, corner_radius=5).pack(side='right')
-        ctk.CTkCheckBox(line, text='Open folder on completion', variable=self.open_after, font=(FONT, 13),
+        ctk.CTkCheckBox(line, text=tr('Open folder on completion'), variable=self.open_after, font=(FONT, 13),
                         text_color=TEXT, fg_color=ACCENT, hover_color=ACCENT_HOVER, border_color=BORDER,
                         checkmark_color='#06241a', checkbox_width=20, checkbox_height=20, corner_radius=5,
                         command=self.save_settings).pack(side='right', padx=(0, 24))
@@ -519,34 +818,40 @@ class App:
 
         body = ctk.CTkFrame(page, fg_color='transparent', corner_radius=0)
         body.pack(fill='both', expand=True)
-        self.heading(body, 'Save it your way.', 'Video or audio. Original quality, straight to your PC.',
-                     'Original Quality  •  No Re-encoding')
+        self.heading(body, tr('Save it your way.'), tr('Video or audio. Original quality, straight to your PC.'),
+                     tr('Original Quality  •  No Re-encoding'))
         # link card
         link = card(body)
         link.pack(fill='x', padx=36, pady=(0, 6))
         top = ctk.CTkFrame(link, fg_color='transparent')
         top.pack(fill='x', padx=20, pady=(10, 4))
-        caption(top, 'MEDIA LINK').pack(side='left')
-        ctk.CTkLabel(top, text='and 1000+ more', font=(FONT, 12), text_color=MUTED).pack(side='right', padx=(8, 0))
+        caption(top, tr('MEDIA LINK')).pack(side='left')
+        ctk.CTkLabel(top, text=tr('and 1000+ more'), font=(FONT, 12), text_color=MUTED).pack(side='right', padx=(8, 0))
         self.platform_images = []
         for name in reversed(PLATFORMS):
-            image = ctk.CTkImage(Image.open(resource(f'assets/platforms/{name}.png')), size=(20, 20))
+            icon = Image.open(resource(f'assets/platforms/{name}.png'))
+            fit = min(30 / icon.width, 20 / icon.height)
+            image = ctk.CTkImage(icon, size=(max(1, round(icon.width * fit)), max(1, round(icon.height * fit))))
             self.platform_images.append(image)
-            ctk.CTkLabel(top, text='', image=image).pack(side='right', padx=4)
-        ctk.CTkLabel(top, text='Supported platforms', font=(FONT, 12), text_color=MUTED).pack(side='right', padx=(0, 8))
+            ctk.CTkLabel(top, text='', image=image).pack(side='right', padx=3)
         row = ctk.CTkFrame(link, fg_color='transparent')
         row.pack(fill='x', padx=20, pady=(0, 14))
-        self.analyze_button = button(row, 'Analyze Link', self.inspect, accent=True, width=150, height=44)
+        self.analyze_button = button(row, tr('Analyze Link'), self.inspect, accent=True, width=150, height=44)
         self.analyze_button.pack(side='right', padx=(12, 0))
         field = ctk.CTkFrame(row, fg_color=FIELD, border_color=BORDER, border_width=1, corner_radius=10, height=44)
         field.pack(side='left', fill='x', expand=True)
-        button(field, 'Clear', self.clear_url, width=64, height=30).pack(side='right', padx=(4, 8), pady=6)
-        button(field, 'Paste', self.paste_url, width=64, height=30).pack(side='right', padx=4, pady=6)
-        self.verified = ctk.CTkLabel(field, text=f'{G["check"]}  Verified Source', font=(FONT, 13), text_color=ACCENT)
+        ctk.CTkButton(field, text=G['clear'], command=self.clear_url, width=30, height=30, corner_radius=15,
+                      fg_color='transparent', hover_color='#25394f', text_color=MUTED,
+                      font=(ICONS, 13)).pack(side='right', padx=(0, 8), pady=6)
+        ctk.CTkButton(field, text=f'{G["paste"]}  ' + tr('Paste'), command=self.paste_url, width=84, height=30, corner_radius=15,
+                      fg_color='#1d2f43', hover_color='#2a4260', text_color=TEXT,
+                      font=(FONT, 13)).pack(side='right', padx=4, pady=6)
+        self.verified = ctk.CTkLabel(field, text=f'{G["check"]}  ' + tr('Verified Source'), font=(FONT, 13), text_color=ACCENT)
         self.entry = ctk.CTkEntry(field, textvariable=self.url, border_width=0, fg_color='transparent', height=40,
-                                  font=(FONT, 14), text_color=TEXT, placeholder_text='https://  —  paste a media link',
+                                  font=(FONT, 14), text_color=TEXT, placeholder_text=tr('https://  —  paste a media link'),
                                   placeholder_text_color='#5d6d84')
         self.entry.pack(side='left', fill='x', expand=True, padx=(10, 0))
+        add_placeholder(self.entry, self.url, tr('https://  —  paste a media link'))
         # info card
         info = card(body)
         info.pack(fill='x', padx=36, pady=(0, 6))
@@ -555,7 +860,7 @@ class App:
         self.set_thumbnail(None, '')
         meta = ctk.CTkFrame(info, fg_color='transparent')
         meta.pack(side='left', fill='both', expand=True, padx=(0, 14), pady=12)
-        self.title_label = ctk.CTkLabel(meta, text='Analyze a link to see its quality', font=(FONT, 18, 'bold'),
+        self.title_label = ctk.CTkLabel(meta, text=tr('Analyze a link to see its quality'), font=(FONT, 18, 'bold'),
                                         text_color=TEXT, anchor='w', justify='left', wraplength=560)
         self.title_label.pack(anchor='w')
         self.sub_label = ctk.CTkLabel(meta, text='Resolution, frame rate and source details will appear here.',
@@ -565,9 +870,10 @@ class App:
         chips1.pack(anchor='w')
         chips2 = chips1
         self.chips = {}
-        for parent, name in ((chips1, 'Resolution'), (chips1, 'Frame Rate'), (chips2, 'Format'), (chips2, 'Estimated Size')):
+        for parent, name in ((chips1, 'Resolution'), (chips1, 'Frame Rate'), (chips2, 'Format'), (chips2, 'Est. Size')):
             chip = Chip(parent, name)
-            chip.pack(side='left', padx=(0, 8))
+            if name != 'Frame Rate':  # frame rate is shown inside the Resolution chip
+                chip.pack(side='left', padx=(0, 8))
             self.chips[name] = chip
         # options
         opts = ctk.CTkFrame(body, fg_color='transparent')
@@ -577,39 +883,46 @@ class App:
         opts.grid_rowconfigure(0, weight=1)
         left = card(opts)
         left.grid(row=0, column=0, sticky='nsew', padx=(0, 7))
-        seg = ctk.CTkFrame(left, fg_color=FIELD, corner_radius=10, height=42)
+        seg = ctk.CTkFrame(left, fg_color=FIELD, corner_radius=10, height=38)
         seg.pack(fill='x', padx=16, pady=(14, 6))
         seg.grid_columnconfigure((0, 1), weight=1, uniform='s')
         self.seg_buttons = {}
         for col, name in enumerate(('Video', 'Audio Only')):
-            b = ctk.CTkButton(seg, text=name, height=32, corner_radius=8, font=(FONT, 14, 'bold'), border_width=0,
+            b = ctk.CTkButton(seg, text=tr(name), height=28, corner_radius=8, font=(FONT, 14, 'bold'), border_width=0,
                               command=lambda n=name: self.set_mode(n))
             b.grid(row=0, column=col, sticky='ew', padx=5, pady=5)
             self.seg_buttons[name] = b
-        caption(left, 'OUTPUT FORMAT').pack(anchor='w', padx=16, pady=(0, 2))
+        caption(left, tr('OUTPUT FORMAT')).pack(anchor='w', padx=16, pady=(0, 2))
         self.format_box = self.combo(left, self.format_label, self.format_changed)
         self.format_box.pack(fill='x', padx=16)
-        caption(left, 'VIDEO QUALITY').pack(anchor='w', padx=16, pady=(6, 2))
+        caption(left, tr('VIDEO QUALITY')).pack(anchor='w', padx=16, pady=(6, 2))
         self.quality_box = self.combo(left, self.quality, None)
         self.quality_box.pack(fill='x', padx=16)
         right = card(opts)
         right.grid(row=0, column=1, sticky='nsew', padx=(7, 0))
-        caption(right, 'SAVE TO').pack(anchor='w', padx=16, pady=(14, 4))
+        caption(right, tr('SAVE TO')).pack(anchor='w', padx=16, pady=(14, 4))
         dest = ctk.CTkFrame(right, fg_color=FIELD, border_color=BORDER, border_width=1, corner_radius=10, height=40)
         dest.pack(fill='x', padx=16)
-        ctk.CTkLabel(dest, text=G['folder'], font=(ICONS, 16), text_color=MUTED).pack(side='left', padx=(12, 0))
+        button(dest, tr('Browse…'), self.browse, width=76, height=28).pack(side='right', padx=(4, 6), pady=5)
+        ctk.CTkButton(dest, text=G['reveal'], command=self.open_folder, width=32, height=28, corner_radius=8,
+                      fg_color='transparent', hover_color='#25394f', text_color=MUTED,
+                      font=(ICONS, 15)).pack(side='right', padx=0, pady=5)
         ctk.CTkEntry(dest, textvariable=self.folder, border_width=0, fg_color='transparent', height=36,
-                     font=(FONT, 14), text_color=TEXT).pack(side='left', fill='x', expand=True, padx=(4, 6))
-        btns = ctk.CTkFrame(right, fg_color='transparent')
-        btns.pack(anchor='w', padx=16, pady=8)
-        button(btns, 'Browse…', self.browse, width=100, height=36).pack(side='left')
-        button(btns, f'{G["reveal"]}  Open Folder', self.open_folder, width=140, height=36).pack(side='left', padx=10)
-        self.hint = ctk.CTkLabel(right, text='', font=(FONT, 12), text_color=MUTED, anchor='w', justify='left', wraplength=330)
-        self.hint.pack(anchor='w', padx=16, pady=(4, 0))
+                     font=(FONT, 14), text_color=TEXT).pack(side='left', fill='x', expand=True, padx=(10, 6))
+        caption(right, tr('TRIM (OPTIONAL)')).pack(anchor='w', padx=16, pady=(10, 2))
+        trim = ctk.CTkFrame(right, fg_color='transparent')
+        trim.pack(anchor='w', padx=16)
+        for var, hold in ((self.trim_start, tr('Start (0:00)')), (self.trim_end, tr('End (1:30)'))):
+            entry = ctk.CTkEntry(trim, textvariable=var, width=120, height=32, corner_radius=8, fg_color=FIELD,
+                                 border_color=BORDER, font=(FONT, 13), text_color=TEXT)
+            entry.pack(side='left', padx=(0, 8))
+            add_placeholder(entry, var, hold, 13)
+        self.hint = ctk.CTkLabel(right, text='', font=(FONT, 12), text_color=MUTED, anchor='w', justify='left', wraplength=300)
+        self.hint.pack(anchor='w', padx=16, pady=(8, 0))
         return page
 
     def combo(self, parent, variable, command):
-        return ctk.CTkComboBox(parent, variable=variable, values=[''], command=command, state='readonly', height=38,
+        return ctk.CTkComboBox(parent, variable=variable, values=[''], command=command, state='readonly', height=34,
                                corner_radius=10, fg_color=FIELD, border_color=BORDER, border_width=1,
                                button_color=FIELD, button_hover_color='#1f3045', dropdown_fg_color=FIELD,
                                dropdown_hover_color='#25394f', dropdown_text_color=TEXT, text_color=TEXT,
@@ -617,63 +930,121 @@ class App:
 
     def build_queue(self):
         page = self.page()
-        self.heading(page, 'Batch Queue', 'Collect several links, then download them one after another.')
+        self.heading(page, tr('Batch Queue'), tr('Collect several links, then download them one after another.'))
         bar = ctk.CTkFrame(page, fg_color='transparent')
         bar.pack(fill='x', padx=36, pady=(0, 10))
-        self.start_queue_button = button(bar, 'Start queue', self.start_queue, accent=True, width=150, height=44)
+        self.start_queue_button = button(bar, tr('Start queue'), self.start_queue, accent=True, width=150, height=44)
         self.start_queue_button.pack(side='left')
-        button(bar, 'Clear queue', self.clear_queue, width=130, height=44).pack(side='left', padx=10)
-        self.queue_list = ctk.CTkScrollableFrame(page, fg_color=CARD, border_color=BORDER, border_width=1, corner_radius=16)
+        button(bar, tr('Clear queue'), self.clear_queue, width=130, height=44).pack(side='left', padx=10)
+        self.queue_list = SmoothScrollFrame(page, fg_color=CARD, border_color=BORDER, border_width=1, corner_radius=16)
         self.queue_list.pack(fill='both', expand=True, padx=36, pady=(0, 24))
         self.refresh_queue()
         return page
 
     def build_library(self):
         page = self.page()
-        self.heading(page, 'Downloads & Library', 'Everything you have saved with SourceDrop.')
+        self.heading(page, tr('Downloads & Library'), tr('Everything you have saved with SourceDrop.'))
         bar = ctk.CTkFrame(page, fg_color='transparent')
         bar.pack(fill='x', padx=36, pady=(0, 10))
-        button(bar, 'Clear history', self.clear_library, width=140, height=44).pack(side='left')
-        self.library_list = ctk.CTkScrollableFrame(page, fg_color=CARD, border_color=BORDER, border_width=1, corner_radius=16)
+        button(bar, tr('Clear history'), self.clear_library, width=140, height=44).pack(side='left')
+        search = ctk.CTkEntry(bar, textvariable=self.search, height=44, corner_radius=10,
+                              fg_color=FIELD, border_color=BORDER, font=(FONT, 14), text_color=TEXT)
+        search.pack(side='left', fill='x', expand=True, padx=(10, 0))
+        add_placeholder(search, self.search, tr('Search downloads…'))
+        self.library_list = SmoothScrollFrame(page, fg_color=CARD, border_color=BORDER, border_width=1, corner_radius=16)
         self.library_list.pack(fill='both', expand=True, padx=36, pady=(0, 24))
         self.refresh_library()
         return page
 
     def build_settings(self):
-        page = self.page()
-        self.heading(page, 'Settings', 'Preferences are stored on this PC only.')
+        page = SmoothScrollFrame(self.content, fg_color='transparent', corner_radius=0)
+        self.heading(page, tr('Settings'), tr('Preferences are stored on this PC only.'))
         box = card(page)
         box.pack(fill='x', padx=36)
-        caption(box, 'DEFAULT SAVE FOLDER').pack(anchor='w', padx=22, pady=(18, 6))
+        caption(box, tr('DEFAULT SAVE FOLDER')).pack(anchor='w', padx=22, pady=(18, 6))
         row = ctk.CTkFrame(box, fg_color='transparent')
         row.pack(fill='x', padx=22)
         ctk.CTkEntry(row, textvariable=self.folder, height=44, corner_radius=10, fg_color=FIELD, border_color=BORDER,
                      font=(FONT, 14), text_color=TEXT).pack(side='left', fill='x', expand=True)
-        button(row, 'Browse…', self.browse, width=100, height=44).pack(side='left', padx=(10, 0))
-        ctk.CTkCheckBox(box, text='Open folder when a download completes', variable=self.open_after, font=(FONT, 14),
+        button(row, tr('Browse…'), self.browse, width=100, height=44).pack(side='left', padx=(10, 0))
+        ctk.CTkCheckBox(box, text=tr('Open folder when a download completes'), variable=self.open_after, font=(FONT, 14),
                         text_color=TEXT, fg_color=ACCENT, hover_color=ACCENT_HOVER, border_color=BORDER,
                         checkmark_color='#06241a', command=self.save_settings).pack(anchor='w', padx=22, pady=18)
+        opts = card(page)
+        opts.pack(fill='x', padx=36, pady=(14, 0))
+        caption(opts, tr('DOWNLOAD OPTIONS')).pack(anchor='w', padx=22, pady=(18, 4))
+        for key, text in (('embed_meta', 'Embed cover art, tags and chapters in the file'),
+                          ('subtitles', 'Download and embed English subtitles (video, when available)'),
+                          ('sponsorblock', 'Skip sponsor and self-promo segments on YouTube (SponsorBlock)'),
+                          ('watch_clipboard', 'Auto-fill the link box when I copy a link'),
+                          ('notify', 'Show a notification when downloads finish')):
+            ctk.CTkCheckBox(opts, text=tr(text), variable=self.pref_vars[key], font=(FONT, 14), text_color=TEXT,
+                            fg_color=ACCENT, hover_color=ACCENT_HOVER, border_color=BORDER, checkmark_color='#06241a',
+                            command=self.save_settings).pack(anchor='w', padx=22, pady=5)
+        caption(opts, tr('FILE NAME')).pack(anchor='w', padx=22, pady=(12, 4))
+        template_box = self.combo(opts, self.template, lambda *_: self.save_settings())
+        template_box.configure(values=list(TEMPLATES), width=260)
+        template_box.pack(anchor='w', padx=22, pady=(0, 18))
+        net = card(page)
+        net.pack(fill='x', padx=36, pady=(14, 0))
+        caption(net, tr('AUDIO & NETWORK')).pack(anchor='w', padx=22, pady=(18, 4))
+        row1 = ctk.CTkFrame(net, fg_color='transparent')
+        row1.pack(anchor='w', padx=22, fill='x')
+        for label, key, values in ((tr('MP3 BITRATE (KBPS)'), 'mp3_bitrate', BITRATES), (tr('LANGUAGE (RESTART TO APPLY)'), 'language', LANGUAGES)):
+            col = ctk.CTkFrame(row1, fg_color='transparent')
+            col.pack(side='left', padx=(0, 24))
+            caption(col, label).pack(anchor='w', pady=(4, 2))
+            box = self.combo(col, self.str_vars[key], lambda *_: self.save_settings())
+            box.configure(values=values, width=190)
+            box.pack(anchor='w')
+        ctk.CTkCheckBox(net, text=tr('Normalize loudness (audio conversions)'), variable=self.pref_vars['normalize'], font=(FONT, 14),
+                        text_color=TEXT, fg_color=ACCENT, hover_color=ACCENT_HOVER, border_color=BORDER,
+                        checkmark_color='#06241a', command=self.save_settings).pack(anchor='w', padx=22, pady=(12, 4))
+        caption(net, tr('COOKIES FROM BROWSER (OPT-IN)')).pack(anchor='w', padx=22, pady=(10, 2))
+        cookie_box = self.combo(net, self.str_vars['cookies'], lambda *_: self.save_settings())
+        cookie_box.configure(values=BROWSERS, width=190)
+        cookie_box.pack(anchor='w', padx=22)
+        ctk.CTkLabel(net, text=tr('Lets SourceDrop use your browser login for sites that need one. Cookies are only read locally.'),
+                     font=(FONT, 12), text_color=MUTED, anchor='w', justify='left', wraplength=560).pack(anchor='w', padx=22, pady=(4, 0))
+        row2 = ctk.CTkFrame(net, fg_color='transparent')
+        row2.pack(anchor='w', padx=22, pady=(10, 18))
+        for label, key, hold in ((tr('PROXY'), 'proxy', 'http://host:port'), (tr('SPEED LIMIT (MB/S)'), 'limit', '0 = unlimited')):
+            col = ctk.CTkFrame(row2, fg_color='transparent')
+            col.pack(side='left', padx=(0, 24))
+            caption(col, label).pack(anchor='w', pady=(0, 2))
+            entry = ctk.CTkEntry(col, textvariable=self.str_vars[key], width=250, height=38, corner_radius=10,
+                                 fg_color=FIELD, border_color=BORDER, font=(FONT, 14), text_color=TEXT)
+            entry.pack(anchor='w')
+            add_placeholder(entry, self.str_vars[key], hold)
+            entry.bind('<FocusOut>', lambda e: self.save_settings())
+            entry.bind('<Return>', lambda e: self.save_settings())
         upd = card(page)
         upd.pack(fill='x', padx=36, pady=(14, 0))
-        caption(upd, 'UPDATES').pack(anchor='w', padx=22, pady=(18, 6))
+        caption(upd, tr('UPDATES')).pack(anchor='w', padx=22, pady=(18, 6))
         self.update_label = ctk.CTkLabel(upd, text=f'You are running v{APP_VERSION}. If a site stops working, a newer release usually fixes it.',
-                                         font=(FONT, 13), text_color=MUTED, anchor='w', justify='left', wraplength=700)
+                                         font=(FONT, 13), text_color=MUTED, anchor='w', justify='left', wraplength=560)
         self.update_label.pack(anchor='w', padx=22)
         urow = ctk.CTkFrame(upd, fg_color='transparent')
-        urow.pack(anchor='w', padx=22, pady=(12, 18))
-        self.update_button = button(urow, 'Check for updates', self.check_updates, accent=True, width=170, height=40)
+        urow.pack(anchor='w', padx=22, pady=(12, 12))
+        self.update_button = button(urow, tr('Check for updates'), self.check_updates, accent=True, width=170, height=40)
         self.update_button.pack(side='left')
-        button(urow, 'Open releases page', lambda: webbrowser.open(RELEASES_URL), width=170, height=40).pack(side='left', padx=10)
+        button(urow, tr('Open releases page'), lambda: webbrowser.open(RELEASES_URL), width=170, height=40).pack(side='left', padx=10)
+        self.ytdlp_button = button(urow, tr('Update yt-dlp'), lambda: self.update_ytdlp_now(), width=140, height=40)
+        self.ytdlp_button.pack(side='left')
+        ctk.CTkCheckBox(upd, text=tr('Update yt-dlp automatically on start (keeps sites working)'), variable=self.pref_vars['auto_update'],
+                        font=(FONT, 14), text_color=TEXT, fg_color=ACCENT, hover_color=ACCENT_HOVER, border_color=BORDER,
+                        checkmark_color='#06241a', command=self.save_settings).pack(anchor='w', padx=22, pady=(0, 18))
         about = card(page)
         about.pack(fill='x', padx=36, pady=14)
-        caption(about, 'ABOUT').pack(anchor='w', padx=22, pady=(18, 6))
+        caption(about, tr('ABOUT')).pack(anchor='w', padx=22, pady=(18, 6))
         ctk.CTkLabel(about, text=f'SourceDrop {APP_VERSION}\nyt-dlp {yt_dlp.version.__version__}  •  FFmpeg bundled\n'
                                  '© 2026 SourceDrop, made by Wouter Mol.\nPolyForm Noncommercial 1.0.0: free for non-commercial use; see LICENSE.txt.\nAll downloading and conversion runs on your PC. Only download content you own or are permitted to download.',
-                     font=(FONT, 13), text_color=MUTED, justify='left', anchor='w', wraplength=700).pack(anchor='w', padx=22, pady=(0, 18))
+                     font=(FONT, 13), text_color=MUTED, justify='left', anchor='w', wraplength=560).pack(anchor='w', padx=22, pady=(0, 18))
         return page
 
     # ------------------------------------------------------------ navigation / state
     def show(self, name):
+        self.current_page = name
         for key, frame in self.pages.items():
             frame.pack_forget()
         self.pages[name].pack(fill='both', expand=True)
@@ -684,8 +1055,16 @@ class App:
         elif name == 'Downloads & Library':
             self.refresh_library()
 
+    def on_close(self):
+        scale = self.root._get_window_scaling()
+        self.settings.update(width=round(self.root.winfo_width() / scale), height=round(self.root.winfo_height() / scale),
+                             last_mode=self.mode, last_format=self.format_label.get())
+        self.save_settings()
+        self.root.destroy()
+
     def save_settings(self):
-        self.settings.update(folder=self.folder.get(), open_after=self.open_after.get())
+        self.settings.update(folder=self.folder.get(), open_after=self.open_after.get(), template=self.template.get(),
+                             **{k: v.get() for k, v in self.pref_vars.items()}, **{k: v.get() for k, v in self.str_vars.items()})
         save_json('settings.json', self.settings)
 
     def set_mode(self, mode):
@@ -706,16 +1085,16 @@ class App:
         audio = kind.startswith('Audio')
         self.quality_box.configure(state='disabled' if audio else 'readonly')
         if audio:
-            hint = 'Audio uses the best available source audio. WAV / FLAC do not restore lost quality.'
+            hint = tr('Audio uses the best available source audio. WAV / FLAC do not restore lost quality.')
         elif 'MP4' in kind:
-            hint = 'MP4 re-encodes to H.264 for broad compatibility. Conversion takes longer and can lose some quality.'
+            hint = tr('MP4 re-encodes to H.264 for broad compatibility. Conversion takes longer and can lose some quality.')
         else:
-            hint = 'Source mode preserves original codecs without re-encoding (Lossless).'
+            hint = tr('Source mode preserves original codecs without re-encoding (Lossless).')
         self.hint.configure(text=hint)
         lossless = 'source' in kind or 'original' in kind
-        self.footer_info.set('Ready  •  Lossless conversion active' if lossless else 'Ready  •  Re-encoding enabled')
+        self.footer_info.set(tr('Ready  •  Lossless conversion active' if lossless else 'Ready  •  Re-encoding enabled'))
         if self.info:
-            self.chips['Estimated Size'].set(human_size(estimate_size(self.info, self.quality.get())) if not audio else '—')
+            self.chips['Est. Size'].set(human_size(estimate_size(self.info, self.quality.get())) if not audio else '—')
 
     def source_changed(self, *_):
         self.inspected_url = None
@@ -723,14 +1102,14 @@ class App:
         self.verified.pack_forget()
         self.quality.set('Best available (source)')
         self.quality_box.configure(values=[self.quality.get()])
-        self.title_label.configure(text='Analyze a link to see its quality')
+        self.title_label.configure(text=tr('Analyze a link to see its quality'))
         self.sub_label.configure(text='Source details need to be checked for this link.')
         for chip in self.chips.values():
             chip.set('—')
         self.set_thumbnail(None, '')
 
     def set_thumbnail(self, data, duration):
-        self.thumb_ref = ctk.CTkImage(thumbnail_image(data, duration), size=(184, 104))
+        self.thumb_ref = ctk.CTkImage(thumbnail_image(data, duration), size=(168, 95))
         self.thumb.configure(image=self.thumb_ref)
 
     def refresh_storage(self):
@@ -746,9 +1125,53 @@ class App:
 
     def paste_url(self):
         try:
-            self.url.set(self.root.clipboard_get().strip())
+            self.handle_text(self.root.clipboard_get())
         except tk.TclError:
             pass
+
+    def handle_text(self, text):
+        urls = extract_urls(text)
+        if len(urls) > 1:
+            self.queue_urls(urls)
+        elif urls:
+            self.url.set(urls[0])
+        elif (text or '').strip():
+            self.url.set(text.strip())
+
+    def queue_urls(self, urls):
+        for url in urls:
+            self.jobs.append(dict(url=url, kind=self.kind(), quality='Best available (source)', folder=self.folder.get(),
+                                  title=url, playlist=False, state='Waiting'))
+        self.nav['Batch Queue'].set_badge(len(self.jobs))
+        self.status.set(f'Status: {len(urls)} links added to the queue')
+        self.show('Batch Queue')
+
+    def watch_clipboard(self):
+        try:
+            if self.pref_vars['watch_clipboard'].get() and not self.busy:
+                text = self.root.clipboard_get().strip()
+                if text != self.last_clip:
+                    self.last_clip = text
+                    parsed = urlparse(text)
+                    urls = extract_urls(text)
+                    if len(urls) == 1 and urls[0] == text and parsed.hostname and not self.url.get().strip():
+                        self.url.set(text)
+        except tk.TclError:
+            pass
+        self.root.after(1000, self.watch_clipboard)
+
+    def update_ytdlp_now(self, silent=False):
+        if getattr(self, 'updating_ytdlp', False):
+            return
+        self.updating_ytdlp = True
+        if not silent:
+            self.update_label.configure(text='Checking for a newer yt-dlp…')
+        def run():
+            try:
+                self.events.put(('ytdlp', (update_ytdlp(), silent)))
+            except Exception as exc:
+                self.events.put(('ytdlp_error', (str(exc), silent)))
+        threading.Thread(target=run, daemon=True).start()
 
     def clear_url(self):
         self.url.set('')
@@ -801,6 +1224,30 @@ class App:
         state = 'disabled' if busy else 'normal'
         for b in (self.analyze_button, self.download_button, self.start_queue_button):
             b.configure(state=state)
+        if not busy:
+            self.downloading = False
+        self.show_controls(busy and self.downloading)
+
+    def show_controls(self, on):
+        self.cancel_button.pack_forget()
+        self.pause_button.pack_forget()
+        if on:
+            self.cancel_button.pack(side='right', padx=(8, 0))
+            self.pause_button.pack(side='right', padx=(8, 0))
+
+    def cancel_download(self):
+        self.cancel.set()
+        self.paused.clear()
+        self.status.set('Status: Cancelling…')
+
+    def toggle_pause(self):
+        if self.paused.is_set():
+            self.paused.clear()
+            self.pause_button.configure(text=tr('Pause'))
+        else:
+            self.paused.set()
+            self.pause_button.configure(text=tr('Resume'))
+            self.status.set('Status: Paused')
 
     def start(self, action):
         if self.busy:
@@ -810,6 +1257,8 @@ class App:
         def run():
             try:
                 action()
+            except yt_dlp.utils.DownloadCancelled:
+                self.events.put(('cancelled', None))
             except Exception as exc:
                 self.events.put(('error', str(exc)))
             finally:
@@ -822,10 +1271,15 @@ class App:
             return
         self.status.set('Status: Reading source details…')
         def action():
-            with yt_dlp.YoutubeDL({'quiet': True, 'noplaylist': True, 'socket_timeout': 30}) as ydl:
+            with yt_dlp.YoutubeDL({'quiet': True, 'noplaylist': True, 'socket_timeout': 30,
+                                   'extract_flat': 'in_playlist'}) as ydl:
                 info = ydl.extract_info(url, download=False)
+            if not info:
+                raise ValueError('No media found at this link.')
             if info.get('_type') in ('playlist', 'multi_video'):
-                raise ValueError('Please use a link to one video, rather than a playlist.')
+                info['entries'] = [e for e in (info.get('entries') or []) if e]
+                if not info['entries']:
+                    raise ValueError('This playlist is empty or not available.')
             data = None
             try:
                 if info.get('thumbnail'):
@@ -840,14 +1294,35 @@ class App:
         url = self.valid_url()
         if not url:
             return None
-        quality = self.quality.get() if url == self.inspected_url else 'Best available (source)'
-        title = self.info.get('title') if self.info and url == self.inspected_url else url
-        return dict(url=url, kind=self.kind(), quality=quality, folder=self.folder.get(), title=title)
+        try:
+            start, end = parse_time(self.trim_start.get()), parse_time(self.trim_end.get())
+            if start is not None and end is not None and end <= start:
+                raise ValueError
+        except ValueError:
+            Dialog(self.root, 'Invalid Time', 'Invalid Trim Time', 'Use a time like 1:23 or 0:01:23 (seconds also work).',
+                   detail='The end time must be later than the start time.')
+            return None
+        known = self.info and url == self.inspected_url
+        quality = self.quality.get() if known else 'Best available (source)'
+        title = self.info.get('title') if known else url
+        playlist = bool(known and self.info.get('_type') in ('playlist', 'multi_video'))
+        return dict(url=url, kind=self.kind(), quality=quality, folder=self.folder.get(), title=title, playlist=playlist,
+                    start=start, end=end, state='Waiting')
 
     def download(self):
         job = self.current_job()
         if not job:
             return
+        if not job['playlist'] and not self.add_to_queue.get():
+            for item in self.library:
+                if item.get('url') == job['url'] and item.get('path') and Path(item['path']).exists():
+                    Dialog(self.root, 'Already Downloaded', 'Already Downloaded', 'You already saved this link with SourceDrop.',
+                           detail=Path(item['path']).name, hint='Download it again to get a second copy.', kind='info',
+                           buttons=[('Cancel', None, False), ('Download anyway', lambda j=job: self.go(j), True)])
+                    return
+        self.go(job)
+
+    def go(self, job):
         self.save_settings()
         if self.add_to_queue.get():
             self.jobs.append(job)
@@ -862,28 +1337,61 @@ class App:
 
     def run_jobs(self, jobs, from_queue=False):
         self.status.set('Status: Starting download…')
+        self.cancel.clear()
+        self.paused.clear()
+        self.pause_button.configure(text=tr('Pause'))
+        self.downloading = True
+        self.show_controls(True)
         def action():
             ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+            ok = failed = 0
             for n, job in enumerate(jobs, 1):
+                if self.cancel.is_set():
+                    raise yt_dlp.utils.DownloadCancelled()
                 Path(job['folder']).mkdir(parents=True, exist_ok=True)
                 label = f' ({n}/{len(jobs)})' if len(jobs) > 1 else ''
-                opts = download_options(job['kind'], job['quality'], job['folder'], ffmpeg)
-                def hook(d, label=label):
+                opts = download_options(job['kind'], job['quality'], job['folder'], ffmpeg, self.settings, job['url'],
+                                        job.get('playlist', False), (job.get('start'), job.get('end')))
+                def hook(d, label=label, job=job):
+                    if self.cancel.is_set():
+                        raise yt_dlp.utils.DownloadCancelled()
+                    while self.paused.is_set() and not self.cancel.is_set():
+                        time.sleep(0.3)
+                    meta = d.get('info_dict') or {}
+                    item_label = label
+                    if job.get('playlist') and meta.get('playlist_index'):
+                        item_label = f" ({meta['playlist_index']}/{meta.get('n_entries') or '?'})"
                     if d['status'] == 'downloading':
                         total = d.get('total_bytes') or d.get('total_bytes_estimate')
                         pct = min(100, d.get('downloaded_bytes', 0) * 100 / total) if total else 0
-                        self.events.put(('progress', (pct, d.get('speed'), label)))
+                        self.events.put(('progress', (pct, d.get('speed'), item_label, job)))
                     elif d['status'] == 'finished':
-                        self.events.put(('status', f'Status: Download complete{label}. Processing media…'))
+                        self.events.put(('status', f'Status: Download complete{item_label}. Processing media…'))
                 opts['progress_hooks'] = [hook]
-                with yt_dlp.YoutubeDL(opts) as ydl:
-                    result = ydl.extract_info(job['url'], download=True)
+                job['state'] = 'Downloading'
+                try:
+                    with yt_dlp.YoutubeDL(opts) as ydl:
+                        result = ydl.extract_info(job['url'], download=True) or {}
+                except yt_dlp.utils.DownloadCancelled:
+                    raise
+                except Exception as exc:
+                    if len(jobs) == 1:
+                        raise
+                    failed += 1
+                    self.events.put(('job_failed', (job, str(exc))))
+                    continue
                 path = None
                 try:
-                    path = result['requested_downloads'][0]['filepath']
-                except (KeyError, IndexError, TypeError):
+                    if job.get('playlist'):
+                        first = next(e for e in result['entries'] if e and e.get('requested_downloads'))
+                        path = str(Path(first['requested_downloads'][0]['filepath']).parent)
+                    else:
+                        path = result['requested_downloads'][0]['filepath']
+                except (KeyError, IndexError, TypeError, StopIteration):
                     pass
+                ok += 1
                 self.events.put(('done', (job, result.get('title') or job['title'], path, from_queue)))
+            self.events.put(('finished', (ok, failed)))
         self.start(action)
 
     def poll(self):
@@ -897,6 +1405,19 @@ class App:
                     if url != self.url.get().strip():
                         continue
                     self.inspected_url, self.info = url, info
+                    if info.get('_type') in ('playlist', 'multi_video'):
+                        count = len(info['entries'])
+                        self.quality_box.configure(values=['Best available (source)'])
+                        self.quality.set('Best available (source)')
+                        self.title_label.configure(text=info.get('title') or 'Playlist')
+                        who = info.get('uploader') or info.get('channel') or ''
+                        self.sub_label.configure(text='  •  '.join(x for x in (info.get('extractor_key') or '', who, f'Playlist / album') if x))
+                        for k, v in (('Resolution', 'Best per item'), ('Frame Rate', '—'), ('Format', f'{count} items'), ('Est. Size', '—')):
+                            self.chips[k].set(v)
+                        self.set_thumbnail(data, '')
+                        self.verified.pack(side='right', padx=(0, 10), before=self.entry)
+                        self.status.set(f'Status: Playlist found with {count} items. Download saves all of them to a new folder.')
+                        continue
                     best = best_video(info)
                     choices = format_choices(info)
                     self.quality_box.configure(values=choices)
@@ -905,23 +1426,42 @@ class App:
                     who = info.get('uploader') or info.get('channel') or ''
                     site = info.get('extractor_key') or ''
                     self.sub_label.configure(text='  •  '.join(x for x in (site, who, clock(info.get('duration'))) if x))
-                    self.chips['Resolution'].set(resolution_label(best) if best else 'Not reported')
-                    self.chips['Frame Rate'].set(f"{best['fps']:g} fps" if best and best.get('fps') else '—')
+                    fps = f" • {best['fps']:g} fps" if best and best.get('fps') else ''
+                    self.chips['Resolution'].set(resolution_label(best) + fps if best else 'Not reported')
                     v = codec_name(best.get('vcodec')) if best else None
                     audio = [f for f in info.get('formats', []) if f.get('vcodec') in ('none', None) and f.get('acodec') not in ('none', None)]
                     a = codec_name(max(audio, key=lambda f: f.get('abr') or 0).get('acodec'), False) if audio else codec_name(info.get('acodec'), False)
-                    fmt = ' / '.join(x for x in (f'{v} Video' if v else None, f'{a} Audio' if a else None) if x)
+                    fmt = ' + '.join(x for x in (v, a) if x)
                     self.chips['Format'].set(fmt or '—')
-                    self.chips['Estimated Size'].set(human_size(estimate_size(info, choices[0])))
+                    self.chips['Est. Size'].set(human_size(estimate_size(info, choices[0])))
                     self.set_thumbnail(data, clock(info.get('duration')))
                     self.verified.pack(side='right', padx=(0, 10), before=self.entry)
                     self.status.set('Status: Source checked. Best quality selected by default.')
                 elif event == 'progress':
-                    pct, speed, label = value
+                    pct, speed, label, job = value
+                    job['state'], job['pct'] = f'Downloading {pct:.0f}%', pct
+                    self.update_queue_row(job)
                     self.progress.set(pct / 100)
                     self.status.set(f'Status: Downloading{label}… {pct:.0f}%')
                     if speed:
                         self.footer_info.set(f'Downloading  •  Network speed: {speed * 8 / 1e6:.0f} Mbps')
+                elif event == 'job_failed':
+                    job, raw = value
+                    job['state'], job['pct'] = 'Failed: ' + explain_error(raw)[1], 0
+                    self.update_queue_row(job)
+                elif event == 'cancelled':
+                    self.status.set('Status: Download cancelled.')
+                    self.progress.set(0)
+                    for job in self.jobs:
+                        job['state'], job['pct'] = 'Waiting', 0
+                    if self.current_page == 'Batch Queue':
+                        self.refresh_queue()
+                elif event == 'finished':
+                    ok, failed = value
+                    if failed:
+                        self.status.set(f'Status: Finished  •  {ok} saved, {failed} failed (see the queue)')
+                    if self.pref_vars['notify'].get() and self.root.focus_displayof() is None:
+                        notify('SourceDrop', f'{ok} download{"s" if ok != 1 else ""} finished' + (f', {failed} failed' if failed else ''))
                 elif event == 'status':
                     self.status.set(value)
                 elif event == 'done':
@@ -929,12 +1469,15 @@ class App:
                     self.progress.set(1)
                     self.status.set(f'Status: Saved to {job["folder"]}')
                     self.format_changed()
-                    self.library.insert(0, dict(title=title, path=path or '', folder=job['folder'], kind=job['kind']))
+                    self.library.insert(0, dict(title=title, path=path or '', folder=job['folder'], kind=job['kind'], url=job['url']))
                     self.library = self.library[:200]
                     save_json('library.json', self.library)
+                    job['state'] = 'Done'
                     if from_queue and job in self.jobs:
                         self.jobs.remove(job)
                         self.nav['Batch Queue'].set_badge(len(self.jobs))
+                        if self.current_page == 'Batch Queue':
+                            self.refresh_queue()
                     if self.open_after.get() and not from_queue:
                         self.reveal(path) if path else self.open_folder(job['folder'])
                     self.refresh_storage()
@@ -954,6 +1497,18 @@ class App:
                                    buttons=[('Later', None, False), ('Get the update', lambda u=url: webbrowser.open(u), True)])
                         else:
                             self.update_label.configure(text=f'You are up to date (v{APP_VERSION}).')
+                elif event in ('ytdlp', 'ytdlp_error'):
+                    self.updating_ytdlp = False
+                    if event == 'ytdlp_error':
+                        if not value[1]:
+                            self.update_label.configure(text='Could not update yt-dlp. Check your internet connection and try again.')
+                    else:
+                        (state, latest), silent = value
+                        if state == 'updated':
+                            self.update_label.configure(text=f'yt-dlp {latest} downloaded. Restart SourceDrop to use it.')
+                            self.status.set(f'Status: yt-dlp {latest} downloaded. Restart SourceDrop to apply.')
+                        elif not silent:
+                            self.update_label.configure(text=f'yt-dlp is up to date ({latest}).')
                 elif event == 'error':
                     self.status.set('Status: Could not complete the request.')
                     heading, message, hint = explain_error(value)
@@ -967,15 +1522,36 @@ class App:
         self.root.after(100, self.poll)
 
     # ------------------------------------------------------------ lists
-    def list_row(self, parent, title, sub, actions):
+    def list_row(self, parent, title, sub, actions, bar=False):
         row = ctk.CTkFrame(parent, fg_color=FIELD, corner_radius=10)
         row.pack(fill='x', padx=10, pady=5)
+        for label, cmd in reversed(actions):
+            button(row, label, cmd, width=110, height=34).pack(side='right', padx=(0, 10), pady=10)
         text = ctk.CTkFrame(row, fg_color='transparent')
         text.pack(side='left', fill='x', expand=True, padx=14, pady=10)
-        ctk.CTkLabel(text, text=title, font=(FONT, 14, 'bold'), text_color=TEXT, anchor='w').pack(anchor='w')
-        ctk.CTkLabel(text, text=sub, font=(FONT, 12), text_color=MUTED, anchor='w').pack(anchor='w')
-        for label, cmd in actions:
-            button(row, label, cmd, width=110, height=34).pack(side='right', padx=(0, 10), pady=10)
+        short = lambda t, n: t if len(t) <= n else t[:n - 1] + '…'
+        ctk.CTkLabel(text, text=short(title, 60), font=(FONT, 14, 'bold'), text_color=TEXT, anchor='w').pack(anchor='w')
+        sub_label = ctk.CTkLabel(text, text=short(sub, 80), font=(FONT, 12), text_color=MUTED, anchor='w')
+        sub_label.pack(anchor='w')
+        progress = None
+        if bar:
+            progress = ctk.CTkProgressBar(text, height=4, corner_radius=2, fg_color=BG, progress_color=ACCENT)
+            progress.set(0)
+        return sub_label, progress
+
+    def update_queue_row(self, job):
+        widgets = self.queue_widgets.get(id(job))
+        if widgets and self.current_page == 'Batch Queue':
+            try:
+                widgets[0].configure(text=self.job_line(job), text_color=RED if str(job.get('state', '')).startswith('Failed') else MUTED)
+                widgets[1].set(job.get('pct', 0) / 100)
+                if job.get('pct') and not widgets[1].winfo_manager():
+                    widgets[1].pack(fill='x', pady=(6, 0))
+            except tk.TclError:
+                pass
+
+    def job_line(self, job):
+        return f"{job['kind']}  •  {job['quality']}  •  {job.get('state', 'Waiting')}"
 
     def empty(self, parent, text):
         ctk.CTkLabel(parent, text=text, font=(FONT, 14), text_color=MUTED).pack(pady=40)
@@ -983,11 +1559,18 @@ class App:
     def refresh_queue(self):
         for w in self.queue_list.winfo_children():
             w.destroy()
+        self.queue_widgets = {}
         if not self.jobs:
-            self.empty(self.queue_list, 'The queue is empty. Tick “Add to queue” on the Downloader page.')
+            self.empty(self.queue_list, 'The queue is empty. Tick “Add to queue” on the Downloader page, or paste several links at once.')
         for job in self.jobs:
-            self.list_row(self.queue_list, job['title'] or job['url'], f"{job['kind']}  •  {job['quality']}",
-                          [('Remove', lambda j=job: self.remove_job(j))])
+            sub, bar = self.list_row(self.queue_list, job['title'] or job['url'], self.job_line(job),
+                                     [(tr('Remove'), lambda j=job: self.remove_job(j))], bar=True)
+            bar.set(job.get('pct', 0) / 100)
+            if str(job.get('state', '')).startswith('Failed'):
+                sub.configure(text_color=RED)
+            if job.get('pct'):
+                bar.pack(fill='x', pady=(6, 0))
+            self.queue_widgets[id(job)] = (sub, bar)
 
     def remove_job(self, job):
         if job in self.jobs:
@@ -1003,12 +1586,19 @@ class App:
     def refresh_library(self):
         for w in self.library_list.winfo_children():
             w.destroy()
-        if not self.library:
-            self.empty(self.library_list, 'No downloads yet.')
-        for item in self.library:
-            name = Path(item['path']).name if item.get('path') else item['folder']
-            self.list_row(self.library_list, item['title'], name,
-                          [('Show in folder', lambda i=item: self.reveal(i.get('path') or i['folder']))])
+        query = self.search.get().strip().lower()
+        shown = [i for i in self.library if query in i['title'].lower()] if query else self.library
+        if not shown:
+            self.empty(self.library_list, tr('No downloads yet.'))
+        for item in shown:
+            path = item.get('path') or ''
+            name = Path(path).name if path else item['folder']
+            actions = [(tr('Show in folder'), lambda i=item: self.reveal(i.get('path') or i['folder']))]
+            if path and Path(path).is_file():
+                actions.insert(0, (tr('Open'), lambda p=path: os.startfile(p)))
+            if item.get('url'):
+                actions.append((tr('Download again'), lambda i=item: (self.url.set(i['url']), self.show('Downloader'))))
+            self.list_row(self.library_list, item['title'], name, actions)
 
     def clear_library(self):
         self.library = []
@@ -1018,7 +1608,7 @@ class App:
 
 if __name__ == '__main__':
     ctk.set_appearance_mode('dark')
-    root = ctk.CTk()
+    root = AppWindow()
     App(root)
     root.mainloop()
 
