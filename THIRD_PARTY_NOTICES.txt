@@ -8,7 +8,7 @@ SourceDrop includes or uses the following open-source software. Each keeps its o
 - Pillow          https://github.com/python-pillow/Pillow          (MIT-CMU / HPND)
 - Python / Tk     https://www.python.org                           (PSF License)
 - Platform icons  Simple Icons https://simpleicons.org             (CC0 for the icon files)
-  The logos are trademarks of YouTube, Vimeo, Twitch, TikTok, SoundCloud and Meta.
+  The logos are trademarks of YouTube, Vimeo, Twitch, TikTok, SoundCloud, Bandcamp, Mixcloud, Instagram, X, Reddit, Dailymotion, Rumble, Kick and Meta.
   SourceDrop is not affiliated with or endorsed by them.
 
 FFmpeg: the bundled binary is the gyan.dev 'essentials' build (GPL). FFmpeg source and build info: https://ffmpeg.org/download.html and https://www.gyan.dev/ffmpeg/builds/. FFmpeg runs as a separate program; SourceDrop only invokes it.
