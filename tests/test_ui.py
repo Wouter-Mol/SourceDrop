@@ -120,7 +120,7 @@ def test_queued_playlist_gets_its_own_folder(win, site):  # noqa: F811
 
 
 def test_add_while_downloading_and_removed_links_are_skipped(win, site):  # noqa: F811
-    win.ui.queue_urls([f'{site}/clip.mp4?slow', f'{site}/song.mp3'])
+    win.ui.queue_urls([f'{site}/clip.mp4?slow', f'{site}/song.mp3?slow'])
     win.ui.start_queue()
     win.ui.toggle_pause()
     win.ui.remove_job(win.ui.jobs[1])
