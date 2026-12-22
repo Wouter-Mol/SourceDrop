@@ -1,4 +1,6 @@
-﻿yt-dlp[default]==2026.12.12
+yt-dlp[default,curl-cffi,deno]==2026.12.12
+deno==2.9.10
+curl-cffi==0.17.1
 imageio-ffmpeg==0.8.2
 customtkinter==6.0.0
 pillow==13.0.0
