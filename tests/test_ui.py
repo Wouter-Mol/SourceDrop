@@ -43,6 +43,17 @@ class Driver:
         return sorted(p.name for p in self.folder.iterdir())
 
 
+def new_window():
+    """Opening many windows in one process sometimes makes Tcl fail to read its own files on Windows, so try again."""
+    for attempt in range(5):
+        try:
+            return app.AppWindow()
+        except tk.TclError:
+            if attempt == 4:
+                raise
+            time.sleep(1)
+
+
 def make(tmp_path, monkeypatch, **settings):
     for old in app.data_dir().glob('*.json'):
         old.unlink()
@@ -50,7 +61,7 @@ def make(tmp_path, monkeypatch, **settings):
                                         open_after=False, embed_meta=False, **settings))
     problems = []
     monkeypatch.setattr(app, 'log_error', lambda *exc: problems.append(exc))
-    root = app.AppWindow()
+    root = new_window()
     root.report_callback_exception = lambda *exc: problems.append(exc)
     ui = app.App(root)
     root.geometry('+4000+4000')
@@ -232,7 +243,7 @@ def test_closing_keeps_queue_and_settings(tmp_path, monkeypatch, site):  # noqa:
     saved = app.load_settings()
     assert saved['last_format'] == 'Audio · FLAC' and saved['limit'] == ''
     monkeypatch.setattr(app, 'load_settings', lambda: saved)
-    root = app.AppWindow()
+    root = new_window()
     second = app.App(root)
     root.update()
     assert [j['url'] for j in second.jobs] == [f'{site}/clip.mp4'] and second.kind() == 'Audio · FLAC'
@@ -266,7 +277,7 @@ def test_all_pages_and_formats(tmp_path, monkeypatch, language):
     settings = app.load_settings()
     assert settings['language'] == language
     monkeypatch.setattr(app, 'load_settings', lambda: settings)
-    root = app.AppWindow()
+    root = new_window()
     ui = app.App(root)
     for page in ui.pages:
         ui.show(page)
